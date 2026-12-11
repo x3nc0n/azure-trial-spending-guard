@@ -1,0 +1,1069 @@
+{
+  "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+  "contentVersion": "1.0.0.0",
+  "metadata": {
+    "_generator": {
+      "name": "bicep",
+      "version": "0.49.2.45890",
+      "templateHash": "6119577474763534248"
+    }
+  },
+  "parameters": {
+    "location": {
+      "type": "string",
+      "defaultValue": "eastus",
+      "metadata": {
+        "description": "Azure region supporting Automation and deploymentScripts (Azure public cloud)."
+      }
+    },
+    "namePrefix": {
+      "type": "string",
+      "defaultValue": "trial-guard",
+      "minLength": 3,
+      "maxLength": 30
+    },
+    "notificationEmail": {
+      "type": "string",
+      "metadata": {
+        "description": "Required notification address. No project operator address is built in."
+      }
+    },
+    "budgetAmount": {
+      "type": "int",
+      "defaultValue": 100,
+      "minValue": 1,
+      "metadata": {
+        "description": "Monthly calendar budget in the subscription billing currency. NOT remaining credit."
+      }
+    },
+    "warningPercent": {
+      "type": "int",
+      "defaultValue": 50,
+      "minValue": 1,
+      "maxValue": 97
+    },
+    "escalationPercent": {
+      "type": "int",
+      "defaultValue": 70,
+      "minValue": 2,
+      "maxValue": 98
+    },
+    "stopPercent": {
+      "type": "int",
+      "defaultValue": 80,
+      "minValue": 3,
+      "maxValue": 99
+    },
+    "deletePercent": {
+      "type": "int",
+      "defaultValue": 90,
+      "minValue": 4,
+      "maxValue": 100
+    },
+    "dryRun": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "Default true: records plans without stopping or deleting workloads."
+      }
+    },
+    "destructiveArmed": {
+      "type": "bool",
+      "defaultValue": false,
+      "metadata": {
+        "description": "DANGER: with dryRun=false, permits permanent deletion of every workload RG at deletePercent or cutoffUtc. Controller RG is excluded."
+      }
+    },
+    "cutoffUtc": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Optional UTC Z timestamp. Trips highest tier on/after expiry, independently of cost. No cumulative credit tracking."
+      }
+    },
+    "workloadResourceGroup": {
+      "type": "string",
+      "defaultValue": "",
+      "metadata": {
+        "description": "Empty means subscription-wide. An EXISTING RG name bounds workload enforcement, its RBAC, and this policy assignment to that RG; the budget still measures the full subscription. When changing scope, explicitly remove old guard assignments; incremental ARM does not remove them."
+      }
+    },
+    "useDeploymentScript": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "False skips key-dependent deploymentScripts bootstrap. Then run scripts/Initialize-Guard.ps1 from this checkout to publish/wire the same runbook."
+      }
+    },
+    "enablePolicy": {
+      "type": "bool",
+      "defaultValue": true,
+      "metadata": {
+        "description": "False omits policy resources on a fresh install. It does not remove assignments from earlier incremental deployments; remove old guard-owned assignments explicitly."
+      }
+    },
+    "policyExcludedScopes": {
+      "type": "array",
+      "defaultValue": [],
+      "metadata": {
+        "description": "Existing RG resource IDs excluded from production policy assignment (not enforcement). Controller is always excluded."
+      }
+    },
+    "allowedVmSkus": {
+      "type": "array",
+      "defaultValue": [
+        "Standard_B1s",
+        "Standard_B1ms",
+        "Standard_B2s"
+      ],
+      "metadata": {
+        "description": "CPU-only, small defaults. Changing this can permit expensive compute; no quantity or aggregate cost cap."
+      }
+    },
+    "allowedAmlVmSkus": {
+      "type": "array",
+      "defaultValue": [
+        "Standard_DS1_v2",
+        "Standard_DS2_v2"
+      ]
+    },
+    "allowedAppServiceSkus": {
+      "type": "array",
+      "defaultValue": [
+        "F1",
+        "D1"
+      ]
+    },
+    "allowedSqlSkus": {
+      "type": "array",
+      "defaultValue": [
+        "Basic"
+      ]
+    },
+    "allowedApimSkus": {
+      "type": "array",
+      "defaultValue": [
+        "Consumption"
+      ]
+    },
+    "budgetStartDate": {
+      "type": "string",
+      "defaultValue": "[utcNow('yyyy-MM-01')]",
+      "metadata": {
+        "description": "First day of current month, UTC. Set deliberately for repeatable deployments."
+      }
+    },
+    "deploymentTime": {
+      "type": "string",
+      "defaultValue": "[utcNow()]"
+    }
+  },
+  "variables": {
+    "controllerName": "[format('{0}-controller', parameters('namePrefix'))]",
+    "budgetName": "[format('{0}-monthly', parameters('namePrefix'))]",
+    "suffix": "[uniqueString(subscription().id, variables('controllerName'))]",
+    "config": {
+      "SubscriptionId": "[subscription().subscriptionId]",
+      "ControllerResourceGroup": "[variables('controllerName')]",
+      "BudgetName": "[variables('budgetName')]",
+      "BudgetAmount": "[parameters('budgetAmount')]",
+      "ScopeResourceGroup": "[parameters('workloadResourceGroup')]",
+      "StorageAccount": "[format('sg{0}', variables('suffix'))]",
+      "WarningPercent": "[parameters('warningPercent')]",
+      "EscalationPercent": "[parameters('escalationPercent')]",
+      "StopPercent": "[parameters('stopPercent')]",
+      "DeletePercent": "[parameters('deletePercent')]",
+      "DryRun": "[parameters('dryRun')]",
+      "DestructiveArmed": "[parameters('destructiveArmed')]",
+      "CutoffUtc": "[parameters('cutoffUtc')]"
+    }
+  },
+  "resources": [
+    {
+      "type": "Microsoft.Resources/resourceGroups",
+      "apiVersion": "2022-09-01",
+      "name": "[variables('controllerName')]",
+      "location": "[parameters('location')]",
+      "tags": {
+        "application": "azure-trial-spending-guard",
+        "guardController": "true"
+      }
+    },
+    {
+      "type": "Microsoft.Authorization/roleDefinitions",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(subscription().id, parameters('namePrefix'), 'runtime-v1')]",
+      "properties": {
+        "roleName": "[format('{0} workload guard', parameters('namePrefix'))]",
+        "description": "Read inventory and deallocate supported compute; optional explicitly armed RG deletion. No subscription cancellation or IAM writes.",
+        "type": "CustomRole",
+        "assignableScopes": [
+          "[subscription().id]"
+        ],
+        "permissions": [
+          {
+            "actions": "[concat(createArray('*/read', 'Microsoft.Compute/virtualMachines/deallocate/action', 'Microsoft.Compute/virtualMachineScaleSets/deallocate/action', 'Microsoft.Web/sites/stop/action'), if(and(parameters('destructiveArmed'), not(parameters('dryRun'))), createArray('Microsoft.Resources/subscriptions/resourceGroups/delete'), createArray()))]",
+            "notActions": []
+          }
+        ]
+      }
+    },
+    {
+      "condition": "[empty(parameters('workloadResourceGroup'))]",
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(subscription().id, variables('controllerName'), subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, parameters('namePrefix'), 'runtime-v1')))]",
+      "properties": {
+        "principalId": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix'))), '2025-04-01').outputs.principalId.value]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, parameters('namePrefix'), 'runtime-v1'))]"
+      },
+      "dependsOn": [
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix')))]",
+        "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, parameters('namePrefix'), 'runtime-v1'))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Authorization/roleAssignments",
+      "apiVersion": "2022-04-01",
+      "name": "[guid(subscription().id, variables('controllerName'), 'cost-reader')]",
+      "properties": {
+        "principalId": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix'))), '2025-04-01').outputs.principalId.value]",
+        "principalType": "ServicePrincipal",
+        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '72fafb9e-0641-4937-9268-a91bfd8191a3')]"
+      },
+      "dependsOn": [
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Consumption/budgets",
+      "apiVersion": "2024-08-01",
+      "name": "[variables('budgetName')]",
+      "properties": {
+        "category": "Cost",
+        "amount": "[parameters('budgetAmount')]",
+        "timeGrain": "Monthly",
+        "timePeriod": {
+          "startDate": "[format('{0}T00:00:00Z', parameters('budgetStartDate'))]",
+          "endDate": "[format('{0}T00:00:00Z', dateTimeAdd(format('{0}T00:00:00Z', parameters('budgetStartDate')), 'P1Y', 'yyyy-MM-dd'))]"
+        },
+        "notifications": {
+          "Warning": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": "[parameters('warningPercent')]",
+            "thresholdType": "Actual",
+            "contactEmails": [
+              "[parameters('notificationEmail')]"
+            ]
+          },
+          "Escalation": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": "[parameters('escalationPercent')]",
+            "thresholdType": "Actual",
+            "contactEmails": [
+              "[parameters('notificationEmail')]"
+            ]
+          },
+          "Stop": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": "[parameters('stopPercent')]",
+            "thresholdType": "Actual",
+            "contactEmails": [
+              "[parameters('notificationEmail')]"
+            ],
+            "contactGroups": [
+              "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix'))), '2025-04-01').outputs.actionGroupId.value]"
+            ]
+          },
+          "DestructiveCutoff": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": "[parameters('deletePercent')]",
+            "thresholdType": "Actual",
+            "contactEmails": [
+              "[parameters('notificationEmail')]"
+            ],
+            "contactGroups": [
+              "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix'))), '2025-04-01').outputs.actionGroupId.value]"
+            ]
+          },
+          "ForecastWarning": {
+            "enabled": true,
+            "operator": "GreaterThanOrEqualTo",
+            "threshold": "[parameters('stopPercent')]",
+            "thresholdType": "Forecasted",
+            "contactEmails": [
+              "[parameters('notificationEmail')]"
+            ]
+          }
+        }
+      },
+      "dependsOn": [
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix')))]"
+      ]
+    },
+    {
+      "condition": "[and(parameters('enablePolicy'), empty(parameters('workloadResourceGroup')))]",
+      "type": "Microsoft.Authorization/policyAssignments",
+      "apiVersion": "2024-04-01",
+      "name": "[format('sg-{0}', uniqueString(parameters('namePrefix')))]",
+      "properties": {
+        "displayName": "[format('{0} preventive trial SKU guard', parameters('namePrefix'))]",
+        "policyDefinitionId": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('{0}-policies', parameters('namePrefix'))), '2025-04-01').outputs.initiativeId.value]",
+        "enforcementMode": "Default",
+        "notScopes": "[concat(createArray(subscriptionResourceId('Microsoft.Resources/resourceGroups', variables('controllerName'))), parameters('policyExcludedScopes'))]"
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', variables('controllerName'))]",
+        "[subscriptionResourceId('Microsoft.Resources/deployments', format('{0}-policies', parameters('namePrefix')))]"
+      ]
+    },
+    {
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-runtime', parameters('namePrefix'))]",
+      "resourceGroup": "[variables('controllerName')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "location": {
+            "value": "[parameters('location')]"
+          },
+          "config": {
+            "value": "[variables('config')]"
+          },
+          "notificationEmail": {
+            "value": "[parameters('notificationEmail')]"
+          },
+          "deploymentTime": {
+            "value": "[parameters('deploymentTime')]"
+          },
+          "useDeploymentScript": {
+            "value": "[parameters('useDeploymentScript')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "15356001126275736547"
+            }
+          },
+          "parameters": {
+            "location": {
+              "type": "string"
+            },
+            "config": {
+              "type": "object"
+            },
+            "notificationEmail": {
+              "type": "string"
+            },
+            "deploymentTime": {
+              "type": "string"
+            },
+            "useDeploymentScript": {
+              "type": "bool"
+            }
+          },
+          "variables": {
+            "$fxv#0": "# The budget webhook is a wake-up signal only. Never trust its body or log its bearer URL.\nparam([object]$WebhookData)\n__CORE__\n\n$encodedConfig = Get-AutomationVariable -Name 'GuardConfig'\n$configObject = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encodedConfig)) | ConvertFrom-Json\n$config = @{}\n$configObject.psobject.Properties | ForEach-Object {\n    $config[$_.Name] = if ($_.Value -is [datetime]) { $_.Value.ToUniversalTime().ToString('o') } else { $_.Value }\n}\nAssert-GuardConfig $config\n$arm = 'https://management.azure.com'\n$tokens = @{}\n$leaseId = $null\n$leaseAcquired = $false\n$blob = \"https://$($config.StorageAccount).blob.core.windows.net/guard/trip.json\"\n\nfunction Get-GuardToken {\n    param([string]$Audience)\n    if (-not $tokens.ContainsKey($Audience) -or [datetimeoffset]::UtcNow -ge $tokens[$Audience].RefreshAt) {\n        $uri = \"$($env:IDENTITY_ENDPOINT)?resource=$([uri]::EscapeDataString($Audience))&api-version=2019-08-01\"\n        $token = Invoke-RestMethod -Uri $uri -Headers @{ 'X-IDENTITY-HEADER' = $env:IDENTITY_HEADER; Metadata = 'true' } -TimeoutSec 30\n        $tokens[$Audience] = @{ Value = $token.access_token; RefreshAt = [datetimeoffset]::UtcNow.AddMinutes(5) }\n    }\n    return $tokens[$Audience].Value\n}\n\nfunction Invoke-GuardHttp {\n    param([string]$Method, [string]$Uri, [string]$Audience = 'https://management.azure.com/', [hashtable]$Headers = @{}, [string]$Body = '', [int[]]$Expected = @(200, 201, 202, 204))\n    $requestHeaders = @{ Authorization = \"Bearer $(Get-GuardToken $Audience)\" }\n    foreach ($key in $Headers.Keys) { $requestHeaders[$key] = $Headers[$key] }\n    try {\n        $args = @{ Method = $Method; Uri = $Uri; Headers = $requestHeaders; UseBasicParsing = $true; ErrorAction = 'Stop'; TimeoutSec = 30 }\n        if ($Body -ne '') { $args.Body = [Text.Encoding]::UTF8.GetBytes($Body); $args.ContentType = 'application/json' }\n        $response = Invoke-WebRequest @args\n        if ([int]$response.StatusCode -notin $Expected) { throw \"Unexpected HTTP status $($response.StatusCode)\" }\n        return $response\n    } catch {\n        if ($_.Exception.psobject.Properties['Response'] -and $_.Exception.Response -and [int]$_.Exception.Response.StatusCode -in $Expected) { return $_.Exception.Response }\n        throw\n    }\n}\n\nfunction Invoke-Blob {\n    param([string]$Method, [string]$Suffix = '', [hashtable]$Headers = @{}, [string]$Body = '', [int[]]$Expected = @(200, 201, 202))\n    $Headers['x-ms-version'] = '2023-11-03'\n    $Headers['x-ms-date'] = [datetime]::UtcNow.ToString('R')\n    return Invoke-GuardHttp $Method \"$blob$Suffix\" 'https://storage.azure.com/' $Headers $Body $Expected\n}\n\nfunction Renew-GuardLease {\n    [void](Invoke-Blob 'PUT' '?comp=lease' @{ 'x-ms-lease-action' = 'renew'; 'x-ms-lease-id' = $leaseId })\n}\n\nfunction Get-ArmList {\n    param([string]$Path)\n    $next = \"$arm$Path\"\n    while ($next) {\n        if (-not $next.StartsWith(\"$arm/\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected ARM pagination origin' }\n        Renew-GuardLease\n        $data = (Invoke-GuardHttp 'GET' $next).Content | ConvertFrom-Json\n        $data.value\n        $next = if ($data.psobject.Properties['nextLink']) { $data.nextLink } else { $null }\n    }\n}\n\nfunction Save-GuardState {\n    [void](Invoke-Blob 'PUT' '' @{ 'x-ms-blob-type' = 'BlockBlob'; 'x-ms-lease-id' = $leaseId } ($state | ConvertTo-Json -Depth 20 -Compress))\n}\n\nfunction Get-GuardResources {\n    param([string]$GroupId)\n    foreach ($resource in @(Get-ArmList \"$GroupId/resources?api-version=2021-04-01\")) {\n        if ($resource.type -ieq 'Microsoft.Compute/virtualMachineScaleSets') {\n            Assert-GuardTarget $config $resource.id\n            Renew-GuardLease\n            $detail = (Invoke-GuardHttp 'GET' \"$arm$($resource.id)?api-version=2024-07-01\").Content | ConvertFrom-Json\n            if ($detail.id -ine $resource.id -or $detail.type -ine $resource.type) { throw 'Hydrated VMSS does not match inventory target' }\n            $detail\n        } else { $resource }\n    }\n}\n\ntry {\n    # Conditional creation plus a renewable finite lease prevents overlapping deliveries from racing state writes.\n    [void](Invoke-Blob 'PUT' '' @{ 'x-ms-blob-type' = 'BlockBlob'; 'If-None-Match' = '*' } '{\"version\":1,\"level\":0,\"outcomes\":[]}' @(201, 412))\n    $leaseId = [guid]::NewGuid().ToString()\n    [void](Invoke-Blob 'PUT' '?comp=lease' @{ 'x-ms-lease-action' = 'acquire'; 'x-ms-lease-duration' = '60'; 'x-ms-proposed-lease-id' = $leaseId })\n    $leaseAcquired = $true\n    $state = (Invoke-Blob 'GET').Content | ConvertFrom-Json\n    if ($state.version -ne 1 -or $state.level -notin 0,1,2,3,4) { throw 'Invalid persistent trip state' }\n    $costError = $null\n    $observed = 0\n    try {\n        $budget = (Invoke-GuardHttp 'GET' \"$arm/subscriptions/$($config.SubscriptionId)/providers/Microsoft.Consumption/budgets/$($config.BudgetName)?api-version=2024-08-01\").Content | ConvertFrom-Json\n        $observed = Get-GuardLevel $config $budget\n    } catch {\n        $costError = $_\n        Write-Warning \"Authoritative budget check failed: $($_.Exception.Message)\"\n    }\n    if ($config.CutoffUtc -and [datetimeoffset]::UtcNow -ge [datetimeoffset]::Parse($config.CutoffUtc)) { $observed = 4 }\n    $state.level = [Math]::Max([int]$state.level, $observed)\n    $state | Add-Member -Force NoteProperty checkedAtUtc ([datetime]::UtcNow.ToString('o'))\n    $state | Add-Member -Force NoteProperty dryRun $config.DryRun\n    $state.outcomes = @()\n    Save-GuardState\n    if ($state.level -eq 4 -and -not $config.DestructiveArmed) { Write-Warning 'Destructive tier latched but unarmed: only supported stop actions will run.' }\n    $scope = \"/subscriptions/$($config.SubscriptionId)\"\n    $groups = if ($config.ScopeResourceGroup) {\n        @([pscustomobject]@{ name = $config.ScopeResourceGroup; id = \"$scope/resourceGroups/$($config.ScopeResourceGroup)\" })\n    } elseif ($state.level -ge 3) { @(Get-ArmList \"$scope/resourcegroups?api-version=2022-09-01\") } else { @() }\n    $execute = {\n        param($method, $path, $dryRun)\n        Renew-GuardLease\n        if ($dryRun) {\n            $state.outcomes += [pscustomobject]@{ target = $path; status = 'WouldExecute'; method = $method }\n            Save-GuardState\n            Write-Output \"DryRun $method $path\"\n            return\n        }\n        try {\n            $expected = if ($method -eq 'DELETE') { @(200,201,202,204,404) } else { @(200,201,202,204) }\n            $response = Invoke-GuardHttp $method \"$arm$path\" 'https://management.azure.com/' @{} '' $expected\n            $asyncOperation = $response.Headers['Azure-AsyncOperation']\n            $pollUri = $asyncOperation\n            if (-not $pollUri) { $pollUri = $response.Headers['Location'] }\n            if ([int]$response.StatusCode -eq 202 -and -not $pollUri) { throw 'Accepted without operation monitor; completion unverified' }\n            if ($pollUri) {\n                if (-not $pollUri.StartsWith(\"$arm/\", [StringComparison]::OrdinalIgnoreCase)) { throw 'Unexpected operation monitor origin' }\n                $completed = $false\n                for ($i = 0; $i -lt 120; $i++) {\n                    Start-Sleep -Seconds 10\n                    Renew-GuardLease\n                    $poll = Invoke-GuardHttp 'GET' $pollUri\n                    $result = if ($poll.Content) { $poll.Content | ConvertFrom-Json } else { $null }\n                    $status = if ($result -and $result.psobject.Properties['status']) { $result.status } else { '' }\n                    if ($asyncOperation -and -not $status) { throw 'Async operation monitor omitted required status; completion unverified' }\n                    if ($status -in @('Failed', 'Canceled', 'Cancelled')) { throw \"Operation $status\" }\n                    if ($status -eq 'Succeeded' -or (-not $status -and [int]$poll.StatusCode -in @(200,204))) { $completed = $true; break }\n                }\n                if (-not $completed) { throw 'Operation timeout; next scheduled job will reassert trip' }\n            }\n            $state.outcomes += [pscustomobject]@{ target = $path; status = 'Completed'; method = $method }\n        } catch {\n            $state.outcomes += [pscustomobject]@{ target = $path; status = 'Failed'; method = $method; error = $_.Exception.Message }\n            Write-Warning \"Action failed for $path : $($_.Exception.Message)\"\n        }\n        Save-GuardState\n    }\n    Invoke-GuardPlan $config $state.level $groups { param($id) @(Get-GuardResources $id) } $execute\n    Write-Output ($state | ConvertTo-Json -Depth 20 -Compress)\n    if (@($state.outcomes | Where-Object status -eq 'Failed').Count) { throw 'One or more actions failed. Inspect persisted outcomes; hourly schedule retries.' }\n    if ($costError) { throw $costError }\n} finally {\n    if ($leaseAcquired) {\n        # A failed acquisition must not release another job's lease.\n        [void](Invoke-Blob 'PUT' '?comp=lease' @{ 'x-ms-lease-action' = 'release'; 'x-ms-lease-id' = $leaseId })\n    }\n}\n",
+            "$fxv#1": "Set-StrictMode -Version Latest\n$ErrorActionPreference = 'Stop'\n\nfunction Assert-GuardStateNetwork {\n    param([object]$StateStore)\n    if (-not $StateStore -or -not $StateStore.psobject.Properties['properties'] -or -not $StateStore.properties -or\n        -not $StateStore.properties.psobject.Properties['publicNetworkAccess'] -or\n        $StateStore.properties.publicNetworkAccess -ne 'Enabled') {\n        throw 'STATE_NETWORK_BLOCKED: installed state storage publicNetworkAccess is not Enabled. This cloud worker cannot use private-only storage. Guard is NOT operational; do not weaken inherited settings. Private worker/network architecture is not included.'\n    }\n}\n\nfunction Assert-GuardConfig {\n    param([hashtable]$Config)\n    foreach ($key in @('SubscriptionId', 'ControllerResourceGroup', 'BudgetName', 'StorageAccount', 'ScopeResourceGroup', 'BudgetAmount', 'WarningPercent', 'EscalationPercent', 'StopPercent', 'DeletePercent', 'DryRun', 'DestructiveArmed', 'CutoffUtc')) {\n        if (-not $Config.ContainsKey($key)) { throw \"Missing configuration: $key\" }\n    }\n    $parsed = [guid]::Empty\n    if (-not [guid]::TryParse($Config.SubscriptionId, [ref]$parsed)) { throw 'Invalid subscription ID' }\n    if ($Config.BudgetAmount -le 0) { throw 'Budget must be positive' }\n    $previous = 0\n    foreach ($key in @('WarningPercent', 'EscalationPercent', 'StopPercent', 'DeletePercent')) {\n        $value = [double]$Config[$key]\n        if ([double]::IsNaN($value) -or $value -le $previous -or $value -gt 100) { throw 'Thresholds must increase, within (0,100]' }\n        $previous = $value\n    }\n    if ($Config.DryRun -isnot [bool] -or $Config.DestructiveArmed -isnot [bool]) { throw 'Arming flags must be booleans' }\n    foreach ($key in @('ControllerResourceGroup', 'BudgetName', 'StorageAccount')) {\n        if ([string]::IsNullOrWhiteSpace($Config[$key])) { throw \"Empty configuration: $key\" }\n    }\n    if ($Config.ScopeResourceGroup -and $Config.ScopeResourceGroup -ieq $Config.ControllerResourceGroup) { throw 'Workload scope must exclude controller' }\n    foreach ($key in @('CutoffUtc')) {\n        if ($Config[$key]) {\n            if ($Config[$key] -notmatch 'Z$') { throw \"$key must use UTC Z notation\" }\n            [void][datetimeoffset]::Parse($Config[$key])\n        }\n    }\n}\n\nfunction Get-GuardLevel {\n    param([hashtable]$Config, [object]$Budget, [datetimeoffset]$Now = [datetimeoffset]::UtcNow)\n    Assert-GuardConfig $Config\n    $p = $Budget.properties\n    if ($p.psobject.Properties['filter'] -and $p.filter -and @($p.filter.psobject.Properties).Count) { throw 'Filtered budget rejected: guard requires full subscription costs' }\n    if ($p.psobject.Properties['filters'] -and $p.filters -and @($p.filters.psobject.Properties).Count) { throw 'Filtered budget rejected: guard requires full subscription costs' }\n    if ($p.category -ne 'Cost' -or $p.timeGrain -ne 'Monthly' -or [decimal]$p.amount -ne [decimal]$Config.BudgetAmount) { throw 'Budget configuration mismatch' }\n    if ($Now -lt [datetimeoffset]::Parse($p.timePeriod.startDate) -or $Now -ge [datetimeoffset]::Parse($p.timePeriod.endDate)) { throw 'Budget inactive or expired' }\n    if ($null -eq $p.currentSpend -or $null -eq $p.currentSpend.amount -or [string]::IsNullOrWhiteSpace($p.currentSpend.unit)) { throw 'Cost data not ready; no financial cap can be inferred' }\n    $amount = 0.0\n    if (-not [double]::TryParse([string]$p.currentSpend.amount, [Globalization.NumberStyles]::Float, [Globalization.CultureInfo]::InvariantCulture, [ref]$amount) -or [double]::IsNaN($amount) -or [double]::IsInfinity($amount) -or $amount -lt 0) { throw 'Invalid spend amount' }\n    $percent = $amount / [double]$Config.BudgetAmount * 100\n    $level = 0\n    $index = 0\n    foreach ($key in @('WarningPercent', 'EscalationPercent', 'StopPercent', 'DeletePercent')) {\n        $index++\n        if ($percent -ge $Config[$key]) { $level = $index }\n    }\n    return $level\n}\n\nfunction Get-GuardAction {\n    param([hashtable]$Config, [int]$Level)\n    if ($Level -lt 0 -or $Level -gt 4) { throw 'Invalid trip level' }\n    if ($Level -ge 4 -and $Config.DestructiveArmed) { return 'DeleteResourceGroups' }\n    if ($Level -ge 3) { return 'Stop' }\n    return 'Observe'\n}\n\nfunction Assert-GuardTarget {\n    param([hashtable]$Config, [string]$Id)\n    if ($Id -match '[\\\\%?#]' -or @($Id.Split('/') | Where-Object { $_ -in @('.', '..') }).Count) { throw \"Noncanonical target rejected: $Id\" }\n    $root = \"/subscriptions/$($Config.SubscriptionId)/resourceGroups/\"\n    if (-not $Id.StartsWith($root, [StringComparison]::OrdinalIgnoreCase)) { throw \"Out-of-subscription target rejected: $Id\" }\n    $group = $Id.Substring($root.Length).Split('/')[0]\n    if (-not $group -or $group -ieq $Config.ControllerResourceGroup) { throw \"Controller/invalid target rejected: $Id\" }\n    if ($Config.ScopeResourceGroup -and $group -ine $Config.ScopeResourceGroup) { throw \"Out-of-scope target rejected: $Id\" }\n}\n\nfunction Get-GuardStopRequest {\n    param([hashtable]$Config, [object]$Resource)\n    Assert-GuardTarget $Config $Resource.id\n    switch ($Resource.type.ToLowerInvariant()) {\n        'microsoft.compute/virtualmachines' { return \"$($Resource.id)/deallocate?api-version=2024-07-01\" }\n        'microsoft.compute/virtualmachinescalesets' {\n            if (-not $Resource.psobject.Properties['properties'] -or -not $Resource.properties -or -not $Resource.properties.psobject.Properties['orchestrationMode']) { throw 'VMSS orchestration mode missing; hydrate resource before planning' }\n            switch ($Resource.properties.orchestrationMode) {\n                'Uniform' { return \"$($Resource.id)/deallocate?api-version=2024-07-01\" }\n                'Flexible' { return $null }\n                default { throw 'Unknown VMSS orchestration mode; refusing wrapper deallocation' }\n            }\n        }\n        'microsoft.web/sites' { return \"$($Resource.id)/stop?api-version=2023-12-01\" }\n        default { return $null }\n    }\n}\n\nfunction Invoke-GuardPlan {\n    param([hashtable]$Config, [int]$Level, [object[]]$Groups, [scriptblock]$ListResources, [scriptblock]$Execute)\n    $action = Get-GuardAction $Config $Level\n    if ($action -eq 'Observe') { return }\n    foreach ($group in $Groups) {\n        if ($group.name -ieq $Config.ControllerResourceGroup) { continue }\n        Assert-GuardTarget $Config $group.id\n        if ($action -eq 'DeleteResourceGroups') {\n            & $Execute 'DELETE' \"$($group.id)?api-version=2022-09-01\" $Config.DryRun\n        } else {\n            foreach ($resource in (& $ListResources $group.id)) {\n                $request = Get-GuardStopRequest $Config $resource\n                if ($request) { & $Execute 'POST' $request $Config.DryRun }\n                elseif ($resource.type -ieq 'Microsoft.Compute/virtualMachineScaleSets') { Write-Warning \"Flexible VMSS wrapper skipped; member VMs must be in normal VM inventory/scope: $($resource.id)\" }\n                else { Write-Warning \"Residual spend possible; unsupported stop type $($resource.type): $($resource.id)\" }\n            }\n        }\n    }\n}\n",
+            "$fxv#2": "#!/usr/bin/env bash\nset -euo pipefail\nbase=\"https://management.azure.com/subscriptions/$SUBSCRIPTION/resourceGroups/$GROUP/providers\"\naccount=\"$base/Microsoft.Automation/automationAccounts/$ACCOUNT\"\nmkdir -p /tmp/guard\nprintf '%s' \"$CONFIG_BASE64\" | base64 --decode > /tmp/guard/config.json\njq -e '.WarningPercent > 0 and .WarningPercent < .EscalationPercent and .EscalationPercent < .StopPercent and .StopPercent < .DeletePercent and .DeletePercent <= 100 and (.ScopeResourceGroup == \"\" or .ScopeResourceGroup != .ControllerResourceGroup)' /tmp/guard/config.json > /dev/null\nprintf '%s' \"$RUNBOOK_BASE64\" | base64 --decode > /tmp/guard/runbook.ps1\n\n# Role propagation is eventually consistent.\nready=false\nfor attempt in $(seq 1 40); do\n  if az rest --method get --url \"$account?api-version=2023-11-01\" --output none 2>/dev/null; then ready=true; break; fi\n  sleep 15\ndone\nif [ \"$ready\" != true ]; then echo \"Bootstrap RBAC did not propagate\" >&2; exit 1; fi\nstateStore=$(jq -r '.StorageAccount' /tmp/guard/config.json)\nnetwork=$(az rest --method get --url \"$base/Microsoft.Storage/storageAccounts/$stateStore?api-version=2023-05-01\" --query properties.publicNetworkAccess --output tsv)\nif [ \"$network\" != Enabled ]; then\n  echo \"STATE_NETWORK_BLOCKED: installed state storage is private-only; this cloud worker is NOT operational. Do not weaken inherited settings. Private worker/network architecture is not included.\" >&2\n  exit 1\nfi\naz rest --method put --url \"$account/runbooks/SpendingGuard?api-version=2023-11-01\" \\\n  --body \"{\\\"location\\\":\\\"$LOCATION\\\",\\\"properties\\\":{\\\"runbookType\\\":\\\"PowerShell\\\",\\\"logProgress\\\":false,\\\"logVerbose\\\":false,\\\"description\\\":\\\"Versioned module-free spending guard\\\"}}\" --output none\naz rest --method put --url \"$account/runbooks/SpendingGuard/draft/content?api-version=2023-11-01\" \\\n  --headers Content-Type=text/powershell --body @/tmp/guard/runbook.ps1 --output none\naz rest --method post --url \"$account/runbooks/SpendingGuard/publish?api-version=2023-11-01\" --output none\npublished=false\nfor attempt in $(seq 1 40); do\n  state=$(az rest --method get --url \"$account/runbooks/SpendingGuard?api-version=2023-11-01\" --query properties.state --output tsv)\n  if [ \"$state\" = Published ]; then published=true; break; fi\n  sleep 5\ndone\nif [ \"$published\" != true ]; then echo \"Runbook publication timed out\" >&2; exit 1; fi\n\nexistingSchedules=$(az rest --method get --url \"$account/schedules?api-version=2023-11-01\" --query 'value[].name' --output tsv)\nif ! printf '%s\\n' \"$existingSchedules\" | grep -Fxq HourlyGuard; then\n  jq -n --arg start \"$SCHEDULE_START\" '{properties:{startTime:$start,frequency:\"Hour\",interval:1,timeZone:\"UTC\",isEnabled:true}}' > /tmp/guard/schedule.json\n  az rest --method put --url \"$account/schedules/HourlyGuard?api-version=2023-11-01\" --body @/tmp/guard/schedule.json --output none\nelif [ \"$(az rest --method get --url \"$account/schedules/HourlyGuard?api-version=2023-11-01\" --query properties.isEnabled --output tsv)\" != true ]; then\n  echo \"Existing HourlyGuard schedule is disabled; enable deliberately before declaring the guard operational\" >&2\n  exit 1\nfi\nexistingJobs=$(az rest --method get --url \"$account/jobSchedules?api-version=2023-11-01\" --query 'value[].name' --output tsv)\nif ! printf '%s\\n' \"$existingJobs\" | grep -Fxq \"$JOB_SCHEDULE\"; then\n  az rest --method put --url \"$account/jobSchedules/$JOB_SCHEDULE?api-version=2023-11-01\" \\\n    --body '{\"properties\":{\"schedule\":{\"name\":\"HourlyGuard\"},\"runbook\":{\"name\":\"SpendingGuard\"},\"parameters\":{}}}' --output none\nfi\nprintf '{\"ready\":true}' > \"$AZ_SCRIPTS_OUTPUT_PATH\"\nrm -f /tmp/guard/runbook.ps1 /tmp/guard/schedule.json /tmp/guard/config.json\n",
+            "accountName": "[format('guard-{0}', uniqueString(resourceGroup().id))]",
+            "runbook": "[replace(variables('$fxv#0'), '__CORE__', variables('$fxv#1'))]"
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Automation/automationAccounts",
+              "apiVersion": "2023-11-01",
+              "name": "[variables('accountName')]",
+              "location": "[parameters('location')]",
+              "identity": {
+                "type": "SystemAssigned"
+              },
+              "properties": {
+                "sku": {
+                  "name": "Basic"
+                },
+                "publicNetworkAccess": true,
+                "disableLocalAuth": true
+              }
+            },
+            {
+              "type": "Microsoft.Automation/automationAccounts/variables",
+              "apiVersion": "2023-11-01",
+              "name": "[format('{0}/{1}', variables('accountName'), 'GuardConfig')]",
+              "properties": {
+                "isEncrypted": false,
+                "value": "[format('\"{0}\"', base64(string(parameters('config'))))]",
+                "description": "Trusted deployment configuration; webhook cannot override these bounds."
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Automation/automationAccounts', variables('accountName'))]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts",
+              "apiVersion": "2023-05-01",
+              "name": "[parameters('config').StorageAccount]",
+              "location": "[parameters('location')]",
+              "sku": {
+                "name": "Standard_LRS"
+              },
+              "kind": "StorageV2",
+              "properties": {
+                "minimumTlsVersion": "TLS1_2",
+                "supportsHttpsTrafficOnly": true,
+                "allowBlobPublicAccess": false,
+                "allowSharedKeyAccess": false,
+                "publicNetworkAccess": "Enabled",
+                "networkAcls": {
+                  "defaultAction": "Allow",
+                  "bypass": "None"
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}', parameters('config').StorageAccount, 'default')]",
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts', parameters('config').StorageAccount)]"
+              ]
+            },
+            {
+              "type": "Microsoft.Storage/storageAccounts/blobServices/containers",
+              "apiVersion": "2023-05-01",
+              "name": "[format('{0}/{1}/{2}', parameters('config').StorageAccount, 'default', 'guard')]",
+              "properties": {
+                "publicAccess": "None"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices', parameters('config').StorageAccount, 'default')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "scope": "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('config').StorageAccount, 'default', 'guard')]",
+              "name": "[guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('config').StorageAccount, 'default', 'guard'), resourceId('Microsoft.Automation/automationAccounts', variables('accountName')), 'blob')]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.Automation/automationAccounts', variables('accountName')), '2023-11-01', 'full').identity.principalId]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'ba92f5b4-2d11-453d-a403-e96b0029c9fe')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Automation/automationAccounts', variables('accountName'))]",
+                "[resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('config').StorageAccount, 'default', 'guard')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Insights/actionGroups",
+              "apiVersion": "2023-01-01",
+              "name": "spending-guard",
+              "location": "Global",
+              "properties": {
+                "groupShortName": "SpendGuard",
+                "enabled": true,
+                "emailReceivers": [
+                  {
+                    "name": "operator",
+                    "emailAddress": "[parameters('notificationEmail')]",
+                    "useCommonAlertSchema": true
+                  }
+                ],
+                "logicAppReceivers": [
+                  {
+                    "name": "guard",
+                    "resourceId": "[reference(resourceId('Microsoft.Resources/deployments', 'guard-job-bridge'), '2025-04-01').outputs.workflowId.value]",
+                    "callbackUrl": "[listCallbackURL(resourceId('Microsoft.Logic/workflows/triggers', 'budget-trigger', 'manual'), '2016-06-01').value]",
+                    "useCommonAlertSchema": false
+                  }
+                ]
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Resources/deployments', 'guard-job-bridge')]"
+              ]
+            },
+            {
+              "condition": "[parameters('useDeploymentScript')]",
+              "type": "Microsoft.ManagedIdentity/userAssignedIdentities",
+              "apiVersion": "2023-01-31",
+              "name": "guard-bootstrap",
+              "location": "[parameters('location')]"
+            },
+            {
+              "condition": "[parameters('useDeploymentScript')]",
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'guard-bootstrap'), 'contributor')]",
+              "properties": {
+                "principalId": "[reference(resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'guard-bootstrap'), '2023-01-31').principalId]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', 'b24988ac-6180-42a0-ab88-20f7382dd24c')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'guard-bootstrap')]"
+              ]
+            },
+            {
+              "condition": "[parameters('useDeploymentScript')]",
+              "type": "Microsoft.Resources/deploymentScripts",
+              "apiVersion": "2023-08-01",
+              "name": "guard-bootstrap",
+              "location": "[parameters('location')]",
+              "kind": "AzureCLI",
+              "identity": {
+                "type": "UserAssigned",
+                "userAssignedIdentities": {
+                  "[format('{0}', resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'guard-bootstrap'))]": {}
+                }
+              },
+              "properties": {
+                "azCliVersion": "2.89.1",
+                "timeout": "PT30M",
+                "retentionInterval": "P1D",
+                "cleanupPreference": "Always",
+                "forceUpdateTag": "[parameters('deploymentTime')]",
+                "environmentVariables": [
+                  {
+                    "name": "SUBSCRIPTION",
+                    "value": "[subscription().subscriptionId]"
+                  },
+                  {
+                    "name": "GROUP",
+                    "value": "[resourceGroup().name]"
+                  },
+                  {
+                    "name": "LOCATION",
+                    "value": "[parameters('location')]"
+                  },
+                  {
+                    "name": "ACCOUNT",
+                    "value": "[variables('accountName')]"
+                  },
+                  {
+                    "name": "RUNBOOK_BASE64",
+                    "value": "[base64(variables('runbook'))]"
+                  },
+                  {
+                    "name": "CONFIG_BASE64",
+                    "value": "[base64(string(parameters('config')))]"
+                  },
+                  {
+                    "name": "SCHEDULE_START",
+                    "value": "[dateTimeAdd(parameters('deploymentTime'), 'PT1H')]"
+                  },
+                  {
+                    "name": "JOB_SCHEDULE",
+                    "value": "[guid(resourceId('Microsoft.Automation/automationAccounts', variables('accountName')), 'hourly')]"
+                  }
+                ],
+                "scriptContent": "[variables('$fxv#2')]"
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Automation/automationAccounts', variables('accountName'))]",
+                "[resourceId('Microsoft.Insights/actionGroups', 'spending-guard')]",
+                "[extensionResourceId(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('config').StorageAccount, 'default', 'guard'), 'Microsoft.Authorization/roleAssignments', guid(resourceId('Microsoft.Storage/storageAccounts/blobServices/containers', parameters('config').StorageAccount, 'default', 'guard'), resourceId('Microsoft.Automation/automationAccounts', variables('accountName')), 'blob'))]",
+                "[resourceId('Microsoft.Authorization/roleAssignments', guid(resourceGroup().id, resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'guard-bootstrap'), 'contributor'))]",
+                "[resourceId('Microsoft.ManagedIdentity/userAssignedIdentities', 'guard-bootstrap')]",
+                "[resourceId('Microsoft.Automation/automationAccounts/variables', variables('accountName'), 'GuardConfig')]"
+              ]
+            },
+            {
+              "type": "Microsoft.Resources/deployments",
+              "apiVersion": "2025-04-01",
+              "name": "guard-job-bridge",
+              "properties": {
+                "expressionEvaluationOptions": {
+                  "scope": "inner"
+                },
+                "mode": "Incremental",
+                "parameters": {
+                  "location": {
+                    "value": "[parameters('location')]"
+                  },
+                  "automationAccountName": {
+                    "value": "[variables('accountName')]"
+                  }
+                },
+                "template": {
+                  "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+                  "contentVersion": "1.0.0.0",
+                  "metadata": {
+                    "_generator": {
+                      "name": "bicep",
+                      "version": "0.49.2.45890",
+                      "templateHash": "9810769962310291231"
+                    }
+                  },
+                  "parameters": {
+                    "location": {
+                      "type": "string"
+                    },
+                    "automationAccountName": {
+                      "type": "string"
+                    }
+                  },
+                  "resources": [
+                    {
+                      "type": "Microsoft.Logic/workflows",
+                      "apiVersion": "2019-05-01",
+                      "name": "budget-trigger",
+                      "location": "[parameters('location')]",
+                      "identity": {
+                        "type": "SystemAssigned"
+                      },
+                      "properties": {
+                        "state": "Enabled",
+                        "definition": {
+                          "$schema": "https://schema.management.azure.com/providers/Microsoft.Logic/schemas/2016-06-01/workflowdefinition.json#",
+                          "contentVersion": "1.0.0.0",
+                          "triggers": {
+                            "manual": {
+                              "type": "Request",
+                              "kind": "Http",
+                              "inputs": {
+                                "schema": {}
+                              }
+                            }
+                          },
+                          "actions": {
+                            "JobName": {
+                              "type": "Compose",
+                              "inputs": "@guid()",
+                              "runAfter": {}
+                            },
+                            "StartGuard": {
+                              "type": "Http",
+                              "inputs": {
+                                "method": "PUT",
+                                "uri": "[format('{0}{1}/jobs/@{{outputs(''JobName'')}}?api-version=2023-11-01', environment().resourceManager, substring(resourceId('Microsoft.Automation/automationAccounts', parameters('automationAccountName')), 1))]",
+                                "authentication": {
+                                  "type": "ManagedServiceIdentity",
+                                  "audience": "[environment().resourceManager]"
+                                },
+                                "body": {
+                                  "properties": {
+                                    "runbook": {
+                                      "name": "SpendingGuard"
+                                    },
+                                    "parameters": {}
+                                  }
+                                }
+                              },
+                              "runAfter": {
+                                "JobName": [
+                                  "Succeeded"
+                                ]
+                              }
+                            }
+                          },
+                          "outputs": {
+                            "jobName": {
+                              "type": "String",
+                              "value": "@outputs('JobName')"
+                            }
+                          }
+                        }
+                      }
+                    },
+                    {
+                      "type": "Microsoft.Authorization/roleAssignments",
+                      "apiVersion": "2022-04-01",
+                      "scope": "[resourceId('Microsoft.Automation/automationAccounts', parameters('automationAccountName'))]",
+                      "name": "[guid(resourceId('Microsoft.Automation/automationAccounts', parameters('automationAccountName')), resourceId('Microsoft.Logic/workflows', 'budget-trigger'), 'start-job')]",
+                      "properties": {
+                        "principalId": "[reference(resourceId('Microsoft.Logic/workflows', 'budget-trigger'), '2019-05-01', 'full').identity.principalId]",
+                        "principalType": "ServicePrincipal",
+                        "roleDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', '4fe576fe-1146-4730-92eb-48519fa6bf9f')]"
+                      },
+                      "dependsOn": [
+                        "[resourceId('Microsoft.Logic/workflows', 'budget-trigger')]"
+                      ]
+                    }
+                  ],
+                  "outputs": {
+                    "workflowId": {
+                      "type": "string",
+                      "value": "[resourceId('Microsoft.Logic/workflows', 'budget-trigger')]"
+                    }
+                  }
+                }
+              },
+              "dependsOn": [
+                "[resourceId('Microsoft.Automation/automationAccounts', variables('accountName'))]"
+              ]
+            }
+          ],
+          "outputs": {
+            "principalId": {
+              "type": "string",
+              "value": "[reference(resourceId('Microsoft.Automation/automationAccounts', variables('accountName')), '2023-11-01', 'full').identity.principalId]"
+            },
+            "accountName": {
+              "type": "string",
+              "value": "[variables('accountName')]"
+            },
+            "actionGroupId": {
+              "type": "string",
+              "value": "[resourceId('Microsoft.Insights/actionGroups', 'spending-guard')]"
+            },
+            "ready": {
+              "type": "bool",
+              "value": "[if(parameters('useDeploymentScript'), reference(resourceId('Microsoft.Resources/deploymentScripts', 'guard-bootstrap'), '2023-08-01').outputs.ready, false())]"
+            }
+          }
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/resourceGroups', variables('controllerName'))]"
+      ]
+    },
+    {
+      "condition": "[not(empty(parameters('workloadResourceGroup')))]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-workload-access', parameters('namePrefix'))]",
+      "resourceGroup": "[parameters('workloadResourceGroup')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "principalId": {
+            "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix'))), '2025-04-01').outputs.principalId.value]"
+          },
+          "roleId": {
+            "value": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, parameters('namePrefix'), 'runtime-v1'))]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "3848578052465692980"
+            }
+          },
+          "parameters": {
+            "principalId": {
+              "type": "string"
+            },
+            "roleId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/roleAssignments",
+              "apiVersion": "2022-04-01",
+              "name": "[guid(resourceGroup().id, parameters('principalId'), parameters('roleId'))]",
+              "properties": {
+                "principalId": "[parameters('principalId')]",
+                "principalType": "ServicePrincipal",
+                "roleDefinitionId": "[parameters('roleId')]"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix')))]",
+        "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, parameters('namePrefix'), 'runtime-v1'))]"
+      ]
+    },
+    {
+      "condition": "[parameters('enablePolicy')]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-policies', parameters('namePrefix'))]",
+      "location": "[deployment().location]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "namePrefix": {
+            "value": "[parameters('namePrefix')]"
+          },
+          "allowedVmSkus": {
+            "value": "[parameters('allowedVmSkus')]"
+          },
+          "allowedAmlVmSkus": {
+            "value": "[parameters('allowedAmlVmSkus')]"
+          },
+          "allowedAppServiceSkus": {
+            "value": "[parameters('allowedAppServiceSkus')]"
+          },
+          "allowedSqlSkus": {
+            "value": "[parameters('allowedSqlSkus')]"
+          },
+          "allowedApimSkus": {
+            "value": "[parameters('allowedApimSkus')]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2018-05-01/subscriptionDeploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "9212622669490727770"
+            }
+          },
+          "parameters": {
+            "namePrefix": {
+              "type": "string"
+            },
+            "allowedVmSkus": {
+              "type": "array"
+            },
+            "allowedAmlVmSkus": {
+              "type": "array"
+            },
+            "allowedAppServiceSkus": {
+              "type": "array"
+            },
+            "allowedSqlSkus": {
+              "type": "array"
+            },
+            "allowedApimSkus": {
+              "type": "array"
+            }
+          },
+          "variables": {
+            "copy": [
+              {
+                "name": "references",
+                "count": "[length(variables('controls'))]",
+                "input": {
+                  "policyDefinitionId": "[subscriptionResourceId('Microsoft.Authorization/policyDefinitions', format('{0}-{1}', parameters('namePrefix'), variables('controls')[copyIndex('references')].key))]",
+                  "policyDefinitionReferenceId": "[variables('controls')[copyIndex('references')].key]"
+                }
+              }
+            ],
+            "controls": [
+              {
+                "key": "vmss",
+                "type": "Microsoft.Compute/virtualMachineScaleSets",
+                "alias": "Microsoft.Compute/virtualMachineScaleSets/sku.name",
+                "allowed": "[parameters('allowedVmSkus')]"
+              },
+              {
+                "key": "app",
+                "type": "Microsoft.Web/serverfarms",
+                "alias": "Microsoft.Web/serverfarms/sku.name",
+                "allowed": "[parameters('allowedAppServiceSkus')]"
+              },
+              {
+                "key": "sql",
+                "type": "Microsoft.Sql/servers/databases",
+                "alias": "Microsoft.Sql/servers/databases/sku.name",
+                "allowed": "[parameters('allowedSqlSkus')]"
+              },
+              {
+                "key": "apim",
+                "type": "Microsoft.ApiManagement/service",
+                "alias": "Microsoft.ApiManagement/service/sku.name",
+                "allowed": "[parameters('allowedApimSkus')]"
+              }
+            ]
+          },
+          "resources": [
+            {
+              "copy": {
+                "name": "skuPolicies",
+                "count": "[length(variables('controls'))]"
+              },
+              "type": "Microsoft.Authorization/policyDefinitions",
+              "apiVersion": "2023-04-01",
+              "name": "[format('{0}-{1}', parameters('namePrefix'), variables('controls')[copyIndex()].key)]",
+              "properties": {
+                "policyType": "Custom",
+                "mode": "All",
+                "displayName": "[format('{0}: restrict {1} SKUs', parameters('namePrefix'), variables('controls')[copyIndex()].type)]",
+                "metadata": {
+                  "category": "Cost Management",
+                  "version": "1.0.0"
+                },
+                "policyRule": {
+                  "if": {
+                    "allOf": "[concat(createArray(createObject('field', 'type', 'equals', variables('controls')[copyIndex()].type), createObject('field', variables('controls')[copyIndex()].alias, 'notIn', variables('controls')[copyIndex()].allowed)), if(equals(variables('controls')[copyIndex()].key, 'sql'), createArray(createObject('field', 'name', 'notEquals', 'master')), createArray()))]"
+                  },
+                  "then": {
+                    "effect": "Deny"
+                  }
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/policyDefinitions",
+              "apiVersion": "2023-04-01",
+              "name": "[format('{0}-aml', parameters('namePrefix'))]",
+              "properties": {
+                "policyType": "Custom",
+                "mode": "All",
+                "displayName": "[format('{0}: CPU-only AML compute allowlist', parameters('namePrefix'))]",
+                "metadata": {
+                  "category": "Cost Management",
+                  "version": "1.0.0",
+                  "source": "https://github.com/Azure/Enterprise-Scale/"
+                },
+                "policyRule": {
+                  "if": {
+                    "allOf": [
+                      {
+                        "field": "type",
+                        "equals": "Microsoft.MachineLearningServices/workspaces/computes"
+                      },
+                      {
+                        "field": "Microsoft.MachineLearningServices/workspaces/computes/computeType",
+                        "in": [
+                          "AmlCompute",
+                          "ComputeInstance"
+                        ]
+                      },
+                      {
+                        "field": "Microsoft.MachineLearningServices/workspaces/computes/vmSize",
+                        "notIn": "[parameters('allowedAmlVmSkus')]"
+                      }
+                    ]
+                  },
+                  "then": {
+                    "effect": "Deny"
+                  }
+                }
+              }
+            },
+            {
+              "type": "Microsoft.Authorization/policySetDefinitions",
+              "apiVersion": "2023-04-01",
+              "name": "[format('{0}-trial', parameters('namePrefix'))]",
+              "properties": {
+                "policyType": "Custom",
+                "displayName": "[format('{0}: preventive trial cost controls', parameters('namePrefix'))]",
+                "metadata": {
+                  "category": "Cost Management",
+                  "version": "1.0.0"
+                },
+                "policyDefinitions": "[concat(createArray(createObject('policyDefinitionId', tenantResourceId('Microsoft.Authorization/policyDefinitions', 'cccc23c7-8427-4f53-ad12-b6a63eb452b3'), 'policyDefinitionReferenceId', 'virtualMachines', 'parameters', createObject('listOfAllowedSKUs', createObject('value', parameters('allowedVmSkus')))), createObject('policyDefinitionId', subscriptionResourceId('Microsoft.Authorization/policyDefinitions', format('{0}-aml', parameters('namePrefix'))), 'policyDefinitionReferenceId', 'aml')), variables('references'))]"
+              },
+              "dependsOn": [
+                "[subscriptionResourceId('Microsoft.Authorization/policyDefinitions', format('{0}-aml', parameters('namePrefix')))]",
+                "skuPolicies"
+              ]
+            }
+          ],
+          "outputs": {
+            "initiativeId": {
+              "type": "string",
+              "value": "[subscriptionResourceId('Microsoft.Authorization/policySetDefinitions', format('{0}-trial', parameters('namePrefix')))]"
+            }
+          }
+        }
+      }
+    },
+    {
+      "condition": "[and(parameters('enablePolicy'), not(empty(parameters('workloadResourceGroup'))))]",
+      "type": "Microsoft.Resources/deployments",
+      "apiVersion": "2025-04-01",
+      "name": "[format('{0}-policy-assignment', parameters('namePrefix'))]",
+      "resourceGroup": "[parameters('workloadResourceGroup')]",
+      "properties": {
+        "expressionEvaluationOptions": {
+          "scope": "inner"
+        },
+        "mode": "Incremental",
+        "parameters": {
+          "namePrefix": {
+            "value": "[parameters('namePrefix')]"
+          },
+          "initiativeId": {
+            "value": "[reference(subscriptionResourceId('Microsoft.Resources/deployments', format('{0}-policies', parameters('namePrefix'))), '2025-04-01').outputs.initiativeId.value]"
+          }
+        },
+        "template": {
+          "$schema": "https://schema.management.azure.com/schemas/2019-04-01/deploymentTemplate.json#",
+          "contentVersion": "1.0.0.0",
+          "metadata": {
+            "_generator": {
+              "name": "bicep",
+              "version": "0.49.2.45890",
+              "templateHash": "7241444700119581125"
+            }
+          },
+          "parameters": {
+            "namePrefix": {
+              "type": "string"
+            },
+            "initiativeId": {
+              "type": "string"
+            }
+          },
+          "resources": [
+            {
+              "type": "Microsoft.Authorization/policyAssignments",
+              "apiVersion": "2024-04-01",
+              "name": "[format('sg-{0}', uniqueString(parameters('namePrefix')))]",
+              "properties": {
+                "displayName": "[format('{0} isolated validation', parameters('namePrefix'))]",
+                "policyDefinitionId": "[parameters('initiativeId')]",
+                "enforcementMode": "Default"
+              }
+            }
+          ]
+        }
+      },
+      "dependsOn": [
+        "[subscriptionResourceId('Microsoft.Resources/deployments', format('{0}-policies', parameters('namePrefix')))]"
+      ]
+    }
+  ],
+  "outputs": {
+    "controllerResourceGroup": {
+      "type": "string",
+      "value": "[variables('controllerName')]"
+    },
+    "automationAccount": {
+      "type": "string",
+      "value": "[reference(extensionResourceId(format('/subscriptions/{0}/resourceGroups/{1}', subscription().subscriptionId, variables('controllerName')), 'Microsoft.Resources/deployments', format('{0}-runtime', parameters('namePrefix'))), '2025-04-01').outputs.accountName.value]"
+    },
+    "budgetResourceId": {
+      "type": "string",
+      "value": "[subscriptionResourceId('Microsoft.Consumption/budgets', variables('budgetName'))]"
+    },
+    "workloadRoleId": {
+      "type": "string",
+      "value": "[subscriptionResourceId('Microsoft.Authorization/roleDefinitions', guid(subscription().id, parameters('namePrefix'), 'runtime-v1'))]"
+    },
+    "policyInitiativeId": {
+      "type": "string",
+      "value": "[if(parameters('enablePolicy'), reference(subscriptionResourceId('Microsoft.Resources/deployments', format('{0}-policies', parameters('namePrefix'))), '2025-04-01').outputs.initiativeId.value, '')]"
+    },
+    "initialization": {
+      "type": "string",
+      "value": "[if(parameters('useDeploymentScript'), 'Deployment-time bootstrap completed; verify jobs before arming.', 'REQUIRED: run scripts/Initialize-Guard.ps1 from the matching checkout. ARM success alone is not an operational guard.')]"
+    },
+    "safety": {
+      "type": "string",
+      "value": "[if(parameters('dryRun'), 'DRY RUN - no workload mutations', if(parameters('destructiveArmed'), 'ARMED - workload RG deletion enabled', 'LIVE - supported stop actions only; residual spend remains'))]"
+    }
+  }
+}

@@ -1,0 +1,4 @@
+.azure/
+*.local.json
+*.local.log
+validation-output/

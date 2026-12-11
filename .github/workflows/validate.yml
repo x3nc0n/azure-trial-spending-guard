@@ -1,0 +1,24 @@
+name: Validate deployable artifact
+on:
+  push:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Pin Bicep compiler for reproducible ARM
+        run: az bicep install --version v0.49.2
+      - name: Compile and run focused tests
+        shell: pwsh
+        run: ./scripts/Build.ps1
+      - name: Require current checked-in ARM artifact
+        run: git diff --exit-code -- azuredeploy.json
+      - name: Verify Windows PowerShell 5.1 behavior
+        shell: powershell
+        run: |
+          .\tests\Test-Guard.ps1
+          .\tests\Test-Runbook.ps1
+          .\tests\Test-Validation.ps1
