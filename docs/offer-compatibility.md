@@ -13,7 +13,9 @@ This project does not enable, alter, or replace a native spending limit.
 | Microsoft for Startups Investor Offer | Current program docs explicitly describe automatic conversion to PAYG and charging payment method after credits are consumed. Do not assume all startup offers share one offer ID or historic behavior. | Preventive policies useful; confirm the actual offer ID. Sponsorship Cost Management incompatibility below can make this budget controller unusable before conversion. Track benefit independently. | Not tested; [5]. |
 | Azure Sponsorship `MS-AZR-0036P`, EA Azure Sponsorship `MS-AZR-0136P` | Do not infer native protection from the word sponsorship. Program/offer terms govern exhaustion and transition. | **Currently unsupported by Cost Management** per Microsoft. Do not claim subscription budgets or this full controller work. Policies alone may work, but are not a cap. | Not tested; [2]. |
 | Students `MS-AZR-0170P`, Students Starter `0144P`, classic CSP `0145P` | Offer-specific. | Listed unsupported in current Cost Management data document. Do not advertise this budget automation as supported. | Not tested; [2]. |
-| Internal validation subscription (`Internal_2014-09-01`, native limit Off) | Internal offer is not an end-user compatibility promise. | See [actual evidence](validation.md); successful ARM installation cannot establish behavior for other offers. | Only safe installation/policy/dry-run validation attempted. Never exhaustion or cancellation. |
+
+See [validation evidence](validation.md) for safe installation and policy probes.
+These do not establish offer-specific exhaustion or cancellation behavior.
 
 Subscriptions with native limits can still incur some separately billed
 marketplace/external-service charges. Disabling/deleting resources is not a

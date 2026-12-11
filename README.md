@@ -23,12 +23,13 @@ and [validation evidence](docs/validation.md).
 reachable **public Blob endpoint** (not anonymous/public blob access). Private-only
 state storage is unsupported; no private endpoint/worker architecture is included.
 Initialization rejects an installed `publicNetworkAccess` other than `Enabled`.
-Do not weaken inherited settings. In the governed validation subscription,
-ARM/publication succeeded but installed storage was private-only and the actual
-runbook failed with 403: **the guard was not operational there**.
+Do not weaken inherited settings. Validation observed ARM/publication success
+but a runbook 403 with private-only state storage: **installation success is
+not proof that the guard is operational**.
 
-**Governed subscriptions:** if shared-key Storage access is prohibited, the
-button's default deploymentScripts bootstrap cannot run. Set
+**Governed subscriptions:** Azure Policy disabling Storage shared-key access
+(`allowSharedKeyAccess=false`) blocks the button's default deploymentScripts
+bootstrap, which needs a key-mounted temporary ACI file share. Set
 `useDeploymentScript=false`, then run `scripts\Initialize-Guard.ps1` from the
 **same version** of this repository, as described below. Until that extra step
 succeeds, only budget/email/policy resources exist: **the guard is not operational**.
@@ -89,9 +90,13 @@ two controllers against the same subscription without considering overlap.
 ### Setup without deploymentScripts (shared-key-restricted environments)
 
 [Deployment scripts require shared-key Storage access](https://learn.microsoft.com/en-us/azure/azure-resource-manager/templates/deployment-script-template)
-for their temporary ACI file share. This is separate from the guard's persistent
-state account, which disables shared keys and uses managed identity. Do not
-weaken an inherited policy or create an exemption to work around that prerequisite.
+for their temporary ACI file share. An Azure Policy that disables shared-key
+access (`allowSharedKeyAccess=false`) therefore blocks that bootstrap; use the
+CLI alternative below without weakening the policy or adding an exemption.
+This is separate from the guard's persistent state account, which disables
+shared keys and uses managed identity. Shared-key access and public network
+access are independent settings: a shared-key restriction does **not** imply
+that public networking is disabled.
 Use your signed-in Azure CLI identity for the deployment-time publication step:
 
 ```powershell
